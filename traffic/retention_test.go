@@ -34,6 +34,23 @@ func TestDeleteOlderThanRemovesOnlyOldExchanges(t *testing.T) {
 	}
 }
 
+func TestDeleteOlderThanExclusiveAndIdempotent(t *testing.T) {
+	tr, _ := openTraffic(t)
+	if _, err := tr.DB().Exec(`INSERT INTO exchanges(id, ts, host, path) VALUES
+('past', 999, 'example.test', ''), ('boundary', 1000, 'example.test', ''), ('future', 1001, 'example.test', '')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int64{1, 0} {
+		if got, err := tr.DeleteOlderThan(1000); err != nil || got != want {
+			t.Fatalf("DeleteOlderThan(1000) = (%d, %v), want (%d, nil)", got, err, want)
+		}
+	}
+	var kept int
+	if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM exchanges WHERE id IN ('boundary', 'future')`).Scan(&kept); err != nil || kept != 2 {
+		t.Fatalf("retained rows = (%d, %v), want (2, nil)", kept, err)
+	}
+}
+
 // A non-positive cutoff would delete the entire store; retention callers must
 // opt in with a real time boundary.
 func TestDeleteOlderThanRejectsNonPositiveCutoff(t *testing.T) {
