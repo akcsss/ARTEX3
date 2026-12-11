@@ -273,6 +273,11 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 
 			var results []result
 			var errs []errEntry
+			// Frontier seeding is intentionally deferred until the batch has been
+			// persisted.  Seeding inside the loop used to open one transaction per
+			// asset, multiplying round-trips for the common discovery batch while
+			// producing the same idempotent cells.
+			frontierAssets := make([]*db.Asset, 0, len(a.Assets))
 
 			// Interception rules = global ∪ task-level block; allow rules = task-level allow.
 			// Fail closed: a rule-load error must not evaluate as an empty set (allow all).
@@ -428,15 +433,18 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					}
 					_ = t.as.AddAutoScope(taskID, typ, item.Domain, item.URL, svcIP)
 					if taskID > 0 && !t.coverageDisabled {
-						_, _, _ = t.as.SeedFrontierSurfaces(taskID, []*db.Asset{{
+						frontierAssets = append(frontierAssets, &db.Asset{
 							ID:     id,
 							Type:   typ,
 							Domain: item.Domain,
 							URL:    item.URL,
 							IP:     svcIP,
-						}})
+						})
 					}
 				}
+			}
+			if len(frontierAssets) > 0 {
+				_, _, _ = t.as.SeedFrontierSurfaces(taskID, frontierAssets)
 			}
 
 			if len(results) > 0 && t.notify != nil {
