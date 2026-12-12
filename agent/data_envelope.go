@@ -110,15 +110,15 @@ const agentCredentialSource = "agent"
 // renderOverviewSections splits a graph_overview snapshot by origin for a user
 // message: the operator block (task, goal nodes, the operator's own hints)
 // outside the envelope, the counters and the structured intent fields as plain
-// JSON, then the intent summaries, each derived field and the hints/credentials
-// of agent origin in their own frame. A plain section with no field is left out.
+// JSON, then the intent summaries, each derived field, agent hints and visible
+// credentials in their own frames. A plain section with no field is left out.
 // Pure: it reads only data and never modifies it. Empty on a marshal error.
 func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 	operator := map[string]any{}
 	rest := map[string]any{}
 	derived := map[string]any{}
 	var agentHints []map[string]any
-	var agentCreds []map[string]any
+	var visibleCreds []map[string]any
 	for k, v := range data {
 		switch k {
 		case "task", "goals":
@@ -137,17 +137,14 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 		case "stagnation_warning":
 			derived[k] = v
 		case "task_credentials":
+			// Reject unfiltered records even if a caller bypassed the store.
+			// Empty registration requests have an instruction and no password.
 			cs, _ := v.([]map[string]any)
-			own := make([]map[string]any, 0, len(cs))
 			for _, c := range cs {
-				if c["source"] == agentCredentialSource {
-					agentCreds = append(agentCreds, c)
-				} else {
-					own = append(own, c)
+				registration := c["source"] == "user" && c["password"] == nil && c["instruction"] != nil
+				if c["source"] == agentCredentialSource || registration {
+					visibleCreds = append(visibleCreds, c)
 				}
-			}
-			if len(own) > 0 {
-				rest[k] = own
 			}
 		default:
 			rest[k] = v
@@ -223,8 +220,8 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 		derived["agent_hints"] = agentHints
 		fields = append(fields, "agent_hints")
 	}
-	if len(agentCreds) > 0 {
-		derived["agent_credentials"] = agentCreds
+	if len(visibleCreds) > 0 {
+		derived["agent_credentials"] = visibleCreds
 		fields = append(fields, "agent_credentials")
 	}
 	for _, k := range fields {

@@ -3544,7 +3544,7 @@ function CreateTaskSheet({
               </div>
               <FieldDescription>
                 {t(
-                  "Test accounts reused by the agent for authenticated testing. Leave the password empty to have the agent register that account itself and record the password it chose. Use dedicated test accounts only — anything declared here is sent to the configured LLM provider during the task.",
+                  "Test accounts only. Agents cannot read passwords you enter here. Leaving a password blank requests registration. The model provider can see those requests and the accounts created by agents.",
                 )}
               </FieldDescription>
             </Field>

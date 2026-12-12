@@ -8,16 +8,13 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
-// Task credential tools (#3): a per-task record of test accounts. User-declared
-// accounts (e.g. a program-provided alias) are injected into the worker's graph
-// overview; accounts the agent registers itself MUST be recorded via
-// save_task_credential so they are not forgotten when the session context rolls
-// over. Handlers guard nil stores internally, mirroring the asset tools.
+// The exploration store exposes only agent-owned accounts and explicit
+// registration requests. Operator-supplied passwords stay out of both tools.
 
 func (t *ToolSet) saveTaskCredential() actool.CoreTool {
 	return writeTool(
 		"save_task_credential",
-		"Record (or update) a test account for this task's target. ALWAYS call this immediately after registering an account on the target, with the exact username and password you chose, so the account is not lost. Also use it to update a known account whose password changed. Same (domain, username) is overwritten in place, not duplicated.\n"+
+		"Record an agent-owned test account or complete an empty registration request. Operator credentials are protected.\n"+
 			"Returns: {id, domain, username, source}.",
 		obj(map[string]any{
 			"domain":   str("domain or host the account belongs to (e.g. target.example.com)"),
@@ -63,7 +60,7 @@ func (t *ToolSet) saveTaskCredential() actool.CoreTool {
 func (t *ToolSet) listTaskCredentials() actool.CoreTool {
 	return writeTool(
 		"list_task_credentials",
-		"List this task's test accounts: user-declared accounts (e.g. program-provided aliases; a user-declared entry with an empty password means: register an account on that domain with a strong password, then record it via save_task_credential) plus accounts recorded by earlier runs. Check this BEFORE registering a new account, and use matching entries for authenticated testing.",
+		"List agent-owned test accounts and empty registration requests. Operator credentials are private.",
 		obj(map[string]any{}),
 		func(_ context.Context, _ json.RawMessage) (actool.Result, error) {
 			if t.ts == nil {

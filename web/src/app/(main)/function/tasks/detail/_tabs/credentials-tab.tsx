@@ -72,7 +72,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
         <CardTitle>{t("Test accounts")}</CardTitle>
         <CardDescription>
           {t(
-            "Test accounts for this task. Entries with an empty password mean the agent registers that account and records it. Agent-recorded accounts appear here automatically.",
+            "Test accounts only. Agents cannot read passwords you enter here. Leaving a password blank requests registration. The model provider can see those requests and the accounts created by agents.",
           )}
         </CardDescription>
       </CardHeader>

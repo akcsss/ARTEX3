@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"errors"
 	"strings"
 	"time"
@@ -10,9 +11,8 @@ import (
 // task creation (source=user, e.g. a program-provided alias account) or registered
 // by the agent itself and recorded so it is not forgotten (source=agent).
 //
-// Passwords are encrypted at rest (secrets.go) and masked by the HTTP API; the
-// agent tools read them decrypted. Anything injected into agent context transits to the LLM
-// provider, so only dedicated test accounts belong here.
+// Passwords are encrypted at rest (secrets.go) and masked by the HTTP API.
+// Operator records with passwords are excluded from the agent's database view.
 type TaskCredential struct {
 	ID        int64     `json:"id"`
 	TaskID    int64     `json:"task_id"`
@@ -37,6 +37,7 @@ type TaskCredentialInput struct {
 }
 
 var ErrTaskCredentialInvalid = errors.New("credential domain and username are required")
+var ErrTaskCredentialProtected = errors.New("agent cannot replace a protected task credential")
 
 func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 	in.Domain = strings.TrimSpace(in.Domain)
@@ -55,9 +56,10 @@ func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 	return in, nil
 }
 
-// UpsertTaskCredential inserts or updates the (task, domain, username) entry: an
-// agent re-registering the same account overwrites the password in place instead
-// of piling up a second row.
+// UpsertTaskCredential checks ownership in the conflict update itself so that
+// a concurrent operator save also wins. An empty user password is an explicit
+// registration request. sealSecret preserves the empty string for that case.
+// When opening a registration request, never copy a previously private note.
 func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCredential, error) {
 	in, err := in.normalize()
 	if err != nil {
@@ -74,11 +76,17 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 		ON CONFLICT (task_id, domain, username) DO UPDATE
 		SET password = EXCLUDED.password,
 		    source   = EXCLUDED.source,
-		    note     = CASE WHEN EXCLUDED.note = '' THEN task_credentials.note ELSE EXCLUDED.note END,
+		    note     = CASE WHEN EXCLUDED.note = '' AND EXCLUDED.password <> ''
+		                   THEN task_credentials.note ELSE EXCLUDED.note END,
 		    updated_at = now()
+		WHERE EXCLUDED.source = 'user' OR task_credentials.source = 'agent'
+		   OR (task_credentials.source = 'user' AND task_credentials.password = '')
 		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`,
 		taskID, in.Domain, in.Username, pass, in.Source, in.Note).
 		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return TaskCredential{}, ErrTaskCredentialProtected
+	}
 	c.Password = in.Password
 	return c, err
 }
@@ -86,9 +94,17 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 // TaskCredentials lists a task's credentials, oldest first (the user-declared
 // ones keep their position ahead of agent-discovered ones).
 func (d *DB) TaskCredentials(taskID int64) ([]TaskCredential, error) {
+	return d.taskCredentials(taskID, false)
+}
+
+// Filter before decryption. Both the overview and the list tool share this
+// restriction, even when no prompt envelope is rendered.
+func (d *DB) taskCredentials(taskID int64, forAgent bool) ([]TaskCredential, error) {
 	rows, err := d.Query(`
 		SELECT id, task_id, domain, username, password, source, note, created_at, updated_at
-		FROM task_credentials WHERE task_id = $1 ORDER BY id`, taskID)
+		FROM task_credentials WHERE task_id = $1
+		  AND (NOT $2 OR source = 'agent' OR (source = 'user' AND password = ''))
+		ORDER BY id`, taskID, forAgent)
 	if err != nil {
 		return nil, err
 	}
@@ -128,5 +144,5 @@ func (s *ExplorationStore) UpsertTaskCredential(taskID int64, in TaskCredentialI
 }
 
 func (s *ExplorationStore) TaskCredentials(taskID int64) ([]TaskCredential, error) {
-	return s.db.TaskCredentials(taskID)
+	return s.db.taskCredentials(taskID, true)
 }

@@ -289,9 +289,7 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 		}
 	}
 
-	// 4. The task and its goal, the goal nodes, the hints and the task
-	// credentials, as the full overview gives them. Credentials are not filtered
-	// by host: an account declared for a parent domain serves its subdomains.
+	// 4. Use the same task fields and credential restrictions as the full overview.
 	proj.TaskFields = t.overviewTaskFields(ctx)
 
 	return proj

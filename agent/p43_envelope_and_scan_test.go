@@ -66,12 +66,14 @@ func TestDataEnvelopeFramesFourHardenedSurfaces(t *testing.T) {
 		}
 	})
 
-	t.Run("task_credentials_agent_origin_framed_operator_kept_outside", func(t *testing.T) {
+	t.Run("task_credentials_framed_and_operator_secrets_excluded", func(t *testing.T) {
 		env := newDataEnvelope()
 		hostileNote := forge(env.nonce, "AGENT_CRED_HOSTILE_NOTE")
 		data := envelopeOverview()
 		data["task_credentials"] = []map[string]any{
-			{"domain": "target.example.test", "username": "op-user", "source": "user", "note": "OPERATOR_CRED_NOTE"},
+			{"domain": "target.example.test", "username": "op-user", "source": "user", "password": "PRIVATE_VALUE", "note": "OPERATOR_CRED_NOTE"},
+			{"username": "unknown-account", "password": "UNKNOWN_VALUE"},
+			{"username": "pending-user", "source": "user", "instruction": "pending"},
 			{"domain": "target.example.test", "username": "bot-user", "source": "agent", "note": hostileNote},
 		}
 		out := renderOverviewSections(data, env)
@@ -82,8 +84,13 @@ func TestDataEnvelopeFramesFourHardenedSurfaces(t *testing.T) {
 		if !strings.Contains(inside, "AGENT_CRED_HOSTILE_NOTE") || strings.Contains(outside, "AGENT_CRED_HOSTILE_NOTE") {
 			t.Fatalf("agent credential escaped frame: outside=%q", outside)
 		}
-		if !strings.Contains(outside, "OPERATOR_CRED_NOTE") || strings.Contains(inside, "OPERATOR_CRED_NOTE") {
-			t.Fatalf("operator credential should stay outside frame: inside=%q", inside)
+		if !strings.Contains(inside, "pending-user") || strings.Contains(outside, "pending-user") {
+			t.Fatal("empty registration request must stay inside the frame")
+		}
+		for _, private := range []string{"op-user", "PRIVATE_VALUE", "OPERATOR_CRED_NOTE", "unknown-account", "UNKNOWN_VALUE"} {
+			if strings.Contains(out, private) {
+				t.Fatal("unfiltered private credential entered the rendered overview")
+			}
 		}
 	})
 

@@ -213,15 +213,13 @@ func TestWorkerIntentProjectionKeepsOperatorBlock(t *testing.T) {
 	}
 }
 
-// Task credentials are not filtered by the intent's host: an account declared
-// for a parent domain reaches a worker testing a subdomain. The operator's entry
-// and the usage note stay outside the data envelope; the entry recorded by an
-// agent is framed.
-func TestWorkerIntentProjectionKeepsTaskCredentials(t *testing.T) {
+func TestWorkerIntentProjectionExcludesOperatorCredentials(t *testing.T) {
 	d, ts, taskID := impactFixture(t)
 	ensureTestSecrets(t, d)
 	for _, in := range []db.TaskCredentialInput{
-		{Domain: "alpha.test", Username: "op-user", Password: "fixture-only-not-a-real-secret", Source: "user", Note: "OPERATOR_CRED_NOTE"},
+		{Domain: "alpha.test", Username: "op-user", Password: "operator-secret-fixture", Source: "user", Note: "OPERATOR_CRED_NOTE"},
+		{Domain: "elsewhere.test", Username: "other-user", Password: "other-secret-fixture", Source: "user"},
+		{Domain: "alpha.test", Username: "pending-user", Source: "user"},
 		{Domain: "alpha.test", Username: "bot-user", Password: "fixture-only-not-a-real-secret", Source: agentCredentialSource, Note: "AGENT_CRED_NOTE"},
 	} {
 		if _, err := ts.UpsertTaskCredential(taskID, in); err != nil {
@@ -238,12 +236,19 @@ func TestWorkerIntentProjectionKeepsTaskCredentials(t *testing.T) {
 	env := newDataEnvelope()
 	out := renderWorkerIntentProjection(proj, env)
 	inside, outside := splitFrames(t, out, env.nonce)
-	for _, op := range []string{"op-user", "OPERATOR_CRED_NOTE", "test accounts for this task"} {
-		if !strings.Contains(outside, op) || strings.Contains(inside, op) {
-			t.Errorf("operator credential text %q is not only outside the frames: %s", op, out)
+	list := callGuardTool(t, tools.listTaskCredentials(), "{}")
+	if list.IsError || !strings.Contains(list.Flatten(), "bot-user") || !strings.Contains(list.Flatten(), "pending-user") {
+		t.Fatal("agent list must retain agent records and empty registration requests")
+	}
+	overview := renderWorkerGraphOverview(tools.graphOverviewDataFor(t.Context(), false), env)
+	for surface, text := range map[string]string{"worker": out, "overview": overview, "list": list.Flatten()} {
+		for _, private := range []string{"op-user", "OPERATOR_CRED_NOTE", "operator-secret-fixture", "other-user", "other-secret-fixture"} {
+			if strings.Contains(text, private) {
+				t.Errorf("operator record reached %s", surface)
+			}
 		}
 	}
-	for _, derived := range []string{"bot-user", "AGENT_CRED_NOTE"} {
+	for _, derived := range []string{"pending-user", "bot-user", "AGENT_CRED_NOTE"} {
 		if !strings.Contains(inside, derived) || strings.Contains(outside, derived) {
 			t.Errorf("agent credential text %q is not only inside the frames: %s", derived, out)
 		}
