@@ -39,7 +39,11 @@ import { formatShortDateTime, formatTokens } from "@/lib/format";
 import type { LLMRecordItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { initialLLMRecordsPageState, llmRecordsPageReducer } from "./_state/llm-records-page.reducer";
+import {
+  canDeleteTaskRecords,
+  initialLLMRecordsPageState,
+  llmRecordsPageReducer,
+} from "./_state/llm-records-page.reducer";
 
 function fmtLatency(ms: number) {
   if (ms < 1000) return `${ms}ms`;
@@ -111,7 +115,7 @@ export default function LLMRecordsPage() {
   const { filters, tasks } = state;
   const { session, model, task: pickedTask } = filters;
   const { page, size } = state.pagination;
-  const { items: records, total, loading } = state.list;
+  const { items: records, total, status, requestId } = state.list;
   const { reloadTick } = state;
 
   // Recording on/off toggle (settings.llm_record; default off). When off the
@@ -122,10 +126,10 @@ export default function LLMRecordsPage() {
 
   // Inline detail panel (Burp-style split, not a dialog), tracked in the URL and synced into the reducer.
   const [urlSelected, setUrlSelected] = useRecordHistory<LLMRecordItem>("record", records);
+  const selected = pickedTask && urlSelected?.task_id !== pickedTask ? null : urlSelected;
   React.useEffect(() => {
-    dispatch({ type: "recordSelected", record: urlSelected });
-  }, [urlSelected]);
-  const selected = urlSelected;
+    dispatch({ type: "recordSelected", record: selected });
+  }, [selected]);
   const selectRecord = React.useCallback(
     (record: LLMRecordItem | null) => {
       setUrlSelected(record);
@@ -150,6 +154,7 @@ export default function LLMRecordsPage() {
   // Per-task delete (task picker + confirm dialog)
   const deleteOpen = state.deleteDialogOpen;
   const deleting = state.requests.deleteTask.pending;
+  const canDelete = canDeleteTaskRecords(state);
 
   // Load recording toggle state on mount.
   React.useEffect(() => {
@@ -185,11 +190,9 @@ export default function LLMRecordsPage() {
     return () => clearTimeout(t);
   }, [session]);
 
-  // Load list. Filter changes reset the page inside the reducer, so this runs once per change.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadTick intentionally retriggers the fetch.
+  // The reducer also checks requestId in case an older completion was already queued.
   React.useEffect(() => {
     let alive = true;
-    dispatch({ type: "list/loadStarted" });
     api
       .llmRecords({
         model: model || undefined,
@@ -200,10 +203,19 @@ export default function LLMRecordsPage() {
       })
       .then((r) => {
         if (!alive) return;
-        dispatch({ type: "list/loaded", items: r.records ?? [], total: r.total ?? 0 });
+        dispatch({ type: "recordsLoaded", requestId, items: r.records ?? [], total: r.total ?? 0 });
       })
-      .catch(() => undefined)
-      .finally(() => alive && dispatch({ type: "list/loadFinished" }));
+      .catch(() => {
+        if (alive) dispatch({ type: "recordsFailed", requestId });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [page, size, filters.debouncedSession, model, pickedTask, requestId]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadTick refreshes the task counts after deletion.
+  React.useEffect(() => {
+    let alive = true;
     api
       .llmTasks()
       .then((r) => {
@@ -213,10 +225,11 @@ export default function LLMRecordsPage() {
     return () => {
       alive = false;
     };
-  }, [page, size, filters.debouncedSession, model, pickedTask, reloadTick]);
+  }, [reloadTick]);
 
   // Delete every LLM record for the picked task, then refetch.
   const confirmDelete = () => {
+    if (!canDelete || !deleteOpen) return;
     dispatch({ type: "request/started", key: "deleteTask" });
     api
       .llmRecordsDeleteTask(pickedTask)
@@ -251,8 +264,27 @@ export default function LLMRecordsPage() {
   }, [selected]);
 
   const totalPages = Math.max(1, Math.ceil(total / size));
-  const rangeStart = total === 0 ? 0 : page * size + 1;
-  const rangeEnd = page * size + records.length;
+  const rangeStart = records.length ? page * size + 1 : 0;
+  const rangeEnd = records.length ? page * size + records.length : 0;
+
+  function emptyTableContent() {
+    if (status === "loading") {
+      return <Loader2Icon aria-label={t("Loading…")} className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />;
+    }
+    if (status === "failed") {
+      return (
+        <>
+          <span role="alert">{t("Failed to load")}</span>
+          <Button size="sm" variant="outline" className="ml-2" onClick={() => dispatch({ type: "recordsRetried" })}>
+            {t("Retry")}
+          </Button>
+        </>
+      );
+    }
+    return !recKnown || recEnabled
+      ? t("No LLM call records yet")
+      : t("LLM call recording is off. Turn on the Recording toggle above to start capturing calls.");
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
@@ -305,7 +337,7 @@ export default function LLMRecordsPage() {
           variant="destructive"
           size="sm"
           className="h-8"
-          disabled={!pickedTask || deleting}
+          disabled={!canDelete}
           title={pickedTask ? undefined : t("Select a task above first")}
           onClick={() => dispatch({ type: "deleteDialogOpenChanged", open: true })}
         >
@@ -394,18 +426,10 @@ export default function LLMRecordsPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {loading && records.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={8} className="py-12 text-center">
-                      <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
-                    </TableCell>
-                  </TableRow>
-                ) : records.length === 0 ? (
+                {records.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={8} className="py-12 text-center text-sm text-muted-foreground">
-                      {!recKnown || recEnabled
-                        ? t("No LLM call records yet")
-                        : t("LLM call recording is off. Turn on the Recording toggle above to start capturing calls.")}
+                      {emptyTableContent()}
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -578,7 +602,7 @@ export default function LLMRecordsPage() {
                 e.preventDefault();
                 confirmDelete();
               }}
-              disabled={deleting}
+              disabled={!canDelete}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               {deleting ? t("Deleting…") : t("Confirm delete")}

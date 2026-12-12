@@ -1,7 +1,7 @@
-import { createList, isListAction, type ListAction, type ListState, listReducer } from "@/lib/reducers/list";
 import {
   createPagination,
   isPaginationAction,
+  lastPage,
   type Pagination,
   type PaginationAction,
   paginationReducer,
@@ -53,8 +53,13 @@ export type LLMRecordsPageState = {
   filters: LLMRecordsFilters;
   /** Zero-based pages. */
   pagination: Pagination;
-  list: ListState<LLMRecordItem>;
-  /** Bumped to force a list refetch with unchanged filters. */
+  list: {
+    requestId: number;
+    status: "loading" | "ready" | "failed";
+    items: LLMRecordItem[];
+    total: number;
+  };
+  /** Refresh the task picker after a deletion, independently of table filters. */
   reloadTick: number;
   /** Tasks that have records, for the task picker. */
   tasks: LLMTask[];
@@ -67,8 +72,10 @@ export type LLMRecordsPageState = {
 
 export type LLMRecordsPageAction =
   | PaginationAction
-  | ListAction<LLMRecordItem>
   | RequestAction<LLMRecordsRequestKey>
+  | { type: "recordsLoaded"; requestId: number; items: LLMRecordItem[]; total: number }
+  | { type: "recordsFailed"; requestId: number }
+  | { type: "recordsRetried" }
   | { type: "sessionChanged"; session: string }
   | { type: "sessionDebounced" }
   | { type: "modelFilterChanged"; model: string }
@@ -91,7 +98,7 @@ export type LLMRecordsPageAction =
 export const initialLLMRecordsPageState: LLMRecordsPageState = {
   filters: { session: "", debouncedSession: "", model: "", task: "" },
   pagination: createPagination(DEFAULT_PAGE_SIZE),
-  list: createList(),
+  list: { requestId: 0, status: "loading", items: [], total: 0 },
   reloadTick: 0,
   tasks: [],
   recording: { enabled: false, known: false, busy: false },
@@ -100,22 +107,60 @@ export const initialLLMRecordsPageState: LLMRecordsPageState = {
   requests: createRequests(["deleteTask"]),
 };
 
-// Every filter change sends the user back to the first page.
-function withFilters(state: LLMRecordsPageState, patch: Partial<LLMRecordsFilters>): LLMRecordsPageState {
+// Invalidate rows synchronously with a query change, before the next effect runs.
+function requestPage(state: LLMRecordsPageState, pagination: Pagination, filters = state.filters): LLMRecordsPageState {
   return {
     ...state,
-    filters: { ...state.filters, ...patch },
-    pagination: toFirstPage(state.pagination),
+    filters,
+    pagination,
+    list: {
+      requestId: state.list.requestId + 1,
+      status: "loading",
+      items: [],
+      total: filters === state.filters ? state.list.total : 0,
+    },
+    deleteDialogOpen: false,
   };
 }
 
+function withFilters(state: LLMRecordsPageState, patch: Partial<LLMRecordsFilters>): LLMRecordsPageState {
+  return requestPage(state, toFirstPage(state.pagination), { ...state.filters, ...patch });
+}
+
+export function canDeleteTaskRecords({ filters, list, requests }: LLMRecordsPageState): boolean {
+  return (
+    !!filters.task &&
+    filters.session.trim() === filters.debouncedSession &&
+    !requests.deleteTask.pending &&
+    list.status === "ready" &&
+    list.items.length > 0 &&
+    list.items.every((record) => record.task_id === filters.task)
+  );
+}
+
 export function llmRecordsPageReducer(state: LLMRecordsPageState, action: LLMRecordsPageAction): LLMRecordsPageState {
-  if (isPaginationAction(action)) return setSlice(state, "pagination", paginationReducer(state.pagination, action));
-  if (isListAction<LLMRecordItem>(action)) return setSlice(state, "list", listReducer(state.list, action));
+  if (isPaginationAction(action)) {
+    const pagination = paginationReducer(state.pagination, action);
+    return pagination === state.pagination ? state : requestPage(state, pagination);
+  }
   if (isRequestAction<LLMRecordsRequestKey>(action)) {
     return setSlice(state, "requests", requestReducer(state.requests, action));
   }
   switch (action.type) {
+    case "recordsLoaded": {
+      if (action.requestId !== state.list.requestId) return state;
+      const last = lastPage(state.pagination, action.total);
+      if (state.pagination.page > last) {
+        return requestPage(state, { ...state.pagination, page: last });
+      }
+      const { requestId, items, total } = action;
+      return { ...state, list: { requestId, status: "ready", items, total } };
+    }
+    case "recordsFailed":
+      if (action.requestId !== state.list.requestId) return state;
+      return { ...state, list: { ...state.list, status: "failed" } };
+    case "recordsRetried":
+      return state.list.status === "failed" ? requestPage(state, state.pagination) : state;
     case "sessionChanged":
       return { ...state, filters: { ...state.filters, session: action.session } };
     case "sessionDebounced": {
@@ -160,12 +205,9 @@ export function llmRecordsPageReducer(state: LLMRecordsPageState, action: LLMRec
     case "taskRecordsDeleted":
       // Close the dialog, drop the selection and task filter, and refetch from the first page.
       return {
-        ...state,
-        filters: { ...state.filters, task: "" },
-        pagination: toFirstPage(state.pagination),
+        ...withFilters(state, { task: "" }),
         reloadTick: state.reloadTick + 1,
         detail: { ...state.detail, selected: null, data: null },
-        deleteDialogOpen: false,
       };
   }
 }
